@@ -1,6 +1,7 @@
 "use strict";
 
 const STORAGE_KEY = "infipre-journal-posts-v1";
+const MAX_IMAGE_SIZE = 2 * 1024 * 1024;
 
 const starterPosts = [
   {
@@ -66,6 +67,8 @@ const elements = {
 let posts;
 let activeCategory = "All stories";
 let toastTimeout;
+let currentImage = "";
+let previewObjectUrl = "";
 
 function readPosts() {
   try {
@@ -207,10 +210,35 @@ function openEditor(post) {
   document.querySelector("#post-category").value = post ? post.category : "";
   document.querySelector("#post-excerpt").value = post ? post.excerpt : "";
   document.querySelector("#post-body").value = post ? post.body : "";
-  document.querySelector("#post-image").value = post ? post.image : "";
+  currentImage = post ? post.image : "";
+  updateImagePreview(currentImage, currentImage ? "Current cover image" : "");
   elements.title.textContent = post ? "Edit your story" : "Write a story";
   elements.dialog.showModal();
   document.querySelector("#post-title").focus();
+}
+
+function updateImagePreview(src, caption) {
+  const preview = document.querySelector("#image-preview");
+  const image = document.querySelector("#image-preview-img");
+  if (previewObjectUrl && src !== previewObjectUrl) {
+    URL.revokeObjectURL(previewObjectUrl);
+    previewObjectUrl = "";
+  }
+  preview.hidden = !src;
+  image.src = src;
+  document.querySelector("#image-preview-caption").textContent = caption;
+}
+
+function readImageFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener("load", () => {
+      if (typeof reader.result === "string") resolve(reader.result);
+      else reject(new Error("The selected image could not be read."));
+    });
+    reader.addEventListener("error", () => reject(reader.error || new Error("The selected image could not be read.")));
+    reader.readAsDataURL(file);
+  });
 }
 
 function openReader(post) {
@@ -244,6 +272,35 @@ document.querySelector("#reader-edit-button").addEventListener("click", (event) 
   elements.reader.close();
   if (post) openEditor(post);
 });
+document.querySelector("#post-image").addEventListener("change", (event) => {
+  const input = event.currentTarget;
+  const file = input.files[0];
+  if (!file) return;
+  if (!file.type.startsWith("image/")) {
+    input.value = "";
+    elements.error.textContent = "Choose a valid image file.";
+    elements.error.hidden = false;
+    updateImagePreview(currentImage, currentImage ? "Current cover image" : "");
+    return;
+  }
+  if (file.size > MAX_IMAGE_SIZE) {
+    input.value = "";
+    elements.error.textContent = "Choose an image no larger than 2 MB.";
+    elements.error.hidden = false;
+    updateImagePreview(currentImage, currentImage ? "Current cover image" : "");
+    return;
+  }
+  elements.error.hidden = true;
+  if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
+  previewObjectUrl = URL.createObjectURL(file);
+  updateImagePreview(previewObjectUrl, `Selected: ${file.name}`);
+});
+document.querySelector("#remove-image-button").addEventListener("click", () => {
+  document.querySelector("#post-image").value = "";
+  currentImage = "";
+  updateImagePreview("", "");
+  elements.error.hidden = true;
+});
 elements.search.addEventListener("input", render);
 document.querySelector("#current-year").textContent = String(new Date().getFullYear());
 
@@ -266,12 +323,26 @@ document.addEventListener("click", (event) => {
   }
 });
 
-elements.form.addEventListener("submit", (event) => {
+elements.form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!elements.form.reportValidity()) return;
   const formData = new FormData(elements.form);
   const existingId = String(formData.get("id") || document.querySelector("#post-id").value);
   const oldPost = posts.find((post) => post.id === existingId);
+  const imageFile = document.querySelector("#post-image").files[0];
+  const saveButton = elements.form.querySelector('button[type="submit"]');
+  saveButton.disabled = true;
+  elements.error.hidden = true;
+  let image = currentImage;
+  try {
+    if (imageFile) image = await readImageFile(imageFile);
+  } catch (error) {
+    console.error("Could not read the selected cover image.", error);
+    elements.error.textContent = "Could not read the selected image. Choose it again and try.";
+    elements.error.hidden = false;
+    saveButton.disabled = false;
+    return;
+  }
   const post = {
     id: existingId || (window.crypto && typeof window.crypto.randomUUID === "function"
       ? window.crypto.randomUUID()
@@ -281,7 +352,7 @@ elements.form.addEventListener("submit", (event) => {
     category: String(formData.get("category")).trim(),
     excerpt: String(formData.get("excerpt")).trim(),
     body: String(formData.get("body")).trim(),
-    image: String(formData.get("image")).trim(),
+    image,
     date: new Date().toISOString().slice(0, 10),
     featured: oldPost ? oldPost.featured : false
   };
@@ -289,13 +360,18 @@ elements.form.addEventListener("submit", (event) => {
   if (Object.values(post).some((value) => typeof value === "string" && !value && value !== post.image)) {
     elements.error.textContent = "Please complete all required fields.";
     elements.error.hidden = false;
+    saveButton.disabled = false;
     return;
   }
   const nextPosts = oldPost
     ? posts.map((item) => item.id === oldPost.id ? post : item)
     : [post, ...posts];
-  if (!savePosts(nextPosts)) return;
+  if (!savePosts(nextPosts)) {
+    saveButton.disabled = false;
+    return;
+  }
   elements.dialog.close();
+  saveButton.disabled = false;
   render();
   showToast(oldPost ? "Story updated." : "Your story has been added.");
 });
